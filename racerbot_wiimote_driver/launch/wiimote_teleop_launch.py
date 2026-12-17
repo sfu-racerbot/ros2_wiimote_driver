@@ -11,20 +11,40 @@ and the F710 profile's idle zeros would fight the Wiimote's commands.
 
 The Wiimote publishes on /wiimote/joy, not /joy, so it can never act as the
 LB deadman for gap_follow or pure_pursuit. See docs/wiimote.md.
+
+It also connects the Wiimote over Bluetooth, saying what to press on it
+(see wiimote_driver_launch.py); connect:=false leaves Bluetooth alone.
 """
 
 import os
 
+from ament_index_python.packages import get_package_prefix
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
+from launch.actions import ExecuteProcess
+from launch.conditions import IfCondition
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
 
 def generate_launch_description():
     share = get_package_share_directory('racerbot_wiimote_driver')
+    connect_script = os.path.join(get_package_prefix('racerbot_wiimote_driver'), 'lib',
+                                  'racerbot_wiimote_driver', 'wiimote_connect')
     return LaunchDescription([
+        DeclareLaunchArgument(
+            'connect', default_value='true',
+            description='true: pair or reconnect the Wiimote over Bluetooth, saying '
+                        'what to press on it. false: leave Bluetooth alone.'),
+        # Same as in wiimote_driver_launch.py: says what to press, connects,
+        # keeps the Wiimote connected.
+        ExecuteProcess(
+            cmd=[connect_script, '--wait'],
+            name='wiimote_connect',
+            output='screen',
+            condition=IfCondition(LaunchConfiguration('connect')),
+        ),
         DeclareLaunchArgument(
             'driver_config',
             default_value=os.path.join(share, 'config', 'wiimote_driver.yaml')),

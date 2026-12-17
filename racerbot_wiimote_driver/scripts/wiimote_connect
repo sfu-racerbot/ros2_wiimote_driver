@@ -2,6 +2,8 @@
 # Pair, trust and connect a Nintendo Wiimote, and keep it connected.
 #
 #   wiimote_connect            check everything, then connect (pair first if new)
+#   wiimote_connect --wait     say what to press, connect, keep it connected
+#                              (the driver's launch files run this for you)
 #   wiimote_connect --check    only report what is and isn't ready
 #   wiimote_connect --watch    keep reconnecting known Wiimotes (for systemd)
 #   wiimote_connect --install-service   auto-connect at boot (asks for sudo)
@@ -13,6 +15,11 @@ set -u
 NAME_PATTERN='Nintendo RVL-'   # RVL-CNT-01 (Wiimote) and RVL-CNT-01-TR (Plus)
 SCAN_SECONDS="${WIIMOTE_SCAN_SECONDS:-20}"
 WATCH_PERIOD="${WIIMOTE_WATCH_PERIOD:-3}"
+# --wait: seconds between checks, how often to repeat what to press, and how
+# long each search for a new (SYNC-pressed) Wiimote lasts.
+WAIT_STEP="${WIIMOTE_WAIT_STEP:-2}"
+HINT_PERIOD="${WIIMOTE_HINT_PERIOD:-30}"
+NEW_SCAN_SECONDS="${WIIMOTE_NEW_SCAN_SECONDS:-5}"
 SERVICE_PATH=/etc/systemd/system/wiimote-autoconnect.service
 
 ok()   { printf '  [ ok ] %s\n' "$*"; }
@@ -152,6 +159,119 @@ watch_loop() {
   done
 }
 
+# The first known Wiimote that is connected right now, if any.
+first_connected() {
+  local mac
+  for mac in $(known_wiimotes); do
+    if is_connected "$mac"; then
+      echo "$mac"
+      return 0
+    fi
+  done
+  return 1
+}
+
+# Sleep, but let Ctrl+C (SIGINT from ros2 launch) through at once.
+pause() {
+  sleep "$1" &
+  child=$!
+  wait "$child" 2>/dev/null
+  child=
+}
+
+stop_waiting() {
+  [ -n "${child:-}" ] && kill "$child" 2>/dev/null
+  exit 0
+}
+
+# What to do on the Wiimote, in words, for whoever is holding it.
+tell_what_to_press() {
+  say ""
+  if [ -n "$(known_wiimotes Paired)" ]; then
+    say ">>> Press any button on the Wiimote to connect it."
+    say "    If it was paired with 1+2 instead of SYNC, press 1 and 2 together."
+    say "    A Wiimote this car has never paired: run"
+    say "    'ros2 run racerbot_wiimote_driver wiimote_connect' once in another terminal."
+  else
+    say ">>> No Wiimote is paired with this computer yet. To pair one:"
+    say "    open the Wiimote's battery cover and press the small red SYNC button once."
+    say "    The four blue LEDs flash while it pairs."
+  fi
+}
+
+# One quiet attempt at every Wiimote this computer already paired.
+reconnect_known() {
+  local mac
+  for mac in $(known_wiimotes Paired); do
+    bluetoothctl trust "$mac" >/dev/null 2>&1
+    timeout 15 bluetoothctl connect "$mac" >/dev/null 2>&1
+    is_connected "$mac" && return 0
+  done
+  return 1
+}
+
+# One short search for a Wiimote in pairing mode; pair, trust and connect it.
+# Only used while this computer knows no Wiimote at all, so once one is
+# paired, a stranger's Wiimote in pairing mode nearby is never taken.
+pair_first_new() {
+  bluetoothctl --timeout "$NEW_SCAN_SECONDS" scan on >/dev/null 2>&1 &
+  child=$!
+  wait "$child" 2>/dev/null
+  child=
+  local mac
+  mac=$(known_wiimotes | while read -r m; do
+    bluetoothctl info "$m" 2>/dev/null | grep -q 'Paired: yes' || echo "$m"
+  done | head -n1)
+  [ -n "$mac" ] || return 1
+  say "    Found Wiimote $mac. Pairing..."
+  timeout 20 bluetoothctl pair "$mac" >/dev/null 2>&1
+  bluetoothctl trust "$mac" >/dev/null 2>&1
+  timeout 15 bluetoothctl connect "$mac" >/dev/null 2>&1
+  is_connected "$mac"
+}
+
+wait_loop() {
+  trap stop_waiting INT TERM
+  local report
+  if ! report=$(check); then
+    say "$report"
+    say ""
+    say ">>> The Wiimote cannot connect until the [FAIL] lines above are fixed."
+    say "    The driver keeps running and picks up a Wiimote as soon as one connects."
+    exit 1
+  fi
+  say "Bluetooth is ready for a Wiimote."
+  grep -F '[warn]' <<<"$report"
+  local state=waiting last_hint= mac
+  while true; do
+    if mac=$(first_connected); then
+      if [ "$state" != connected ]; then
+        say ""
+        say ">>> Wiimote $mac connected. Its first blue LED goes solid once the driver has it."
+        state=connected
+      fi
+      pause "$WAIT_STEP"
+      continue
+    fi
+    if [ "$state" = connected ]; then
+      say ""
+      say ">>> Wiimote disconnected (asleep, out of range, or flat batteries)."
+      state=waiting
+      last_hint=
+    fi
+    if [ -z "$last_hint" ] || [ $((SECONDS - last_hint)) -ge "$HINT_PERIOD" ]; then
+      tell_what_to_press
+      last_hint=$SECONDS
+    fi
+    if [ -n "$(known_wiimotes Paired)" ]; then
+      reconnect_known && continue
+    else
+      pair_first_new && continue
+    fi
+    pause "$WAIT_STEP"
+  done
+}
+
 install_service() {
   local self
   self=$(readlink -f "$0")
@@ -176,6 +296,7 @@ EOF
 
 case "${1:-}" in
   --check) check; exit $? ;;
+  --wait) wait_loop ;;
   --watch) watch_loop ;;
   --install-service) install_service ;;
   -h|--help) sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//' ;;

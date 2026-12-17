@@ -100,8 +100,10 @@ void WiimoteDriverNode::try_connect()
   if (!device_) {
     if (!waiting_logged_) {
       RCLCPP_WARN(get_logger(),
-        "No Wiimote connected. Press 1+2 on it (or run `ros2 run racerbot_wiimote_driver "
-        "wiimote_connect`); this node connects as soon as it appears.");
+        "No Wiimote connected yet. Press any button on a paired Wiimote, or the red SYNC "
+        "button under the battery cover of a new one; this node picks it up as soon as it "
+        "connects. (No Bluetooth help on screen? Run `ros2 run racerbot_wiimote_driver "
+        "wiimote_connect`.)");
       waiting_logged_ = true;
     }
     return;
@@ -115,8 +117,9 @@ void WiimoteDriverNode::try_connect()
 
 void WiimoteDriverNode::disconnect(const std::string & why)
 {
-  RCLCPP_WARN(get_logger(), "Wiimote lost (%s). No Joy is published until it reconnects.",
-    why.c_str());
+  RCLCPP_WARN(get_logger(),
+    "Wiimote lost (%s). Publishing \"nothing held\" until it reconnects: press any "
+    "button on it.", why.c_str());
   device_.reset();
 }
 
